@@ -18,6 +18,10 @@ boot_splash/bg_color=Color(0.0431373, 0.0431373, 0.0431373, 1)
 boot_splash/show_image=false
 config/icon="res://assets/branding/kaleido_klear_icon_512.png"
 
+[admob]
+
+general/android/app_id="ca-app-pub-6249751600630126~6852762382"
+
 [autoload]
 
 GameSession="*res://scritps/GameSession.gd"
