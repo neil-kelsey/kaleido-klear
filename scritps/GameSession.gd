@@ -109,6 +109,13 @@ func set_level(level: LevelConfig) -> void:
 			current_dimension_index = int(context.section_index)
 
 
+## Where a fresh or reset save starts: the Tutorial dimension (the map then
+## frames CURRENT itself on entry).
+func _start_dimension_index() -> int:
+	var tutorial := LevelCatalog.get_tutorial_section_index()
+	return tutorial if tutorial >= 0 else 0
+
+
 ## Tutorial used to live at section 10, after two empty stubs (8–9). Map those
 ## saves onto the current Tutorial index; anything else is clamped.
 func _migrate_dimension_index(index: int) -> int:
@@ -498,7 +505,7 @@ func reset_progress() -> void:
 	daily_streak_current = 0
 	daily_streak_best = 0
 	daily_streak_last_date = ""
-	current_dimension_index = 0
+	current_dimension_index = _start_dimension_index()
 	selected_level = null
 	clear_level_playlist()
 	_save_progress()
@@ -734,7 +741,8 @@ func _load_progress() -> void:
 	daily_streak_current = 0
 	daily_streak_best = 0
 	daily_streak_last_date = ""
-	current_dimension_index = 0
+	## No save yet: start on the Tutorial dimension.
+	current_dimension_index = _start_dimension_index()
 	seen_tutorials.clear()
 	heart_tip_seen = false
 	if FileAccess.file_exists(PROGRESS_PATH):

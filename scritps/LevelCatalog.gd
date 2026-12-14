@@ -313,16 +313,22 @@ func is_dimension_unlocked(section_index: int) -> bool:
 	## Develop mode: any dimension that has at least one level is open; empty stubs stay locked.
 	if GameSession.develop_mode:
 		return not get_section_levels(section_index).is_empty()
-	## Dimension 1 is always available; Tutorial (and any other marked side
-	## branch) can start unlocked too. The next main-path dimension opens
-	## once the previous dimension's first 30-level subsection is complete.
-	## Existing stars in this dimension also unlock it, so a reshuffle does
-	## not lock players out of a world they already started.
+	## Tutorial (and any other marked side branch) starts unlocked. The first
+	## main dimension (Twinkle Drift) opens once the Tutorial dimension is
+	## complete, so new players do the tutorial first. Each later main-path
+	## dimension opens once the previous dimension's first 30-level subsection
+	## is complete.
+	## Existing stars anywhere on the main path also keep Twinkle Drift open,
+	## and existing stars in a dimension unlock it, so players upgrading from
+	## builds where Twinkle Drift started open (or after a reshuffle) are not
+	## locked out of a world they already started.
 	var section: Dictionary = SECTIONS[section_index]
-	if section_index == 0 or bool(section.get("starts_unlocked", false)):
+	if bool(section.get("starts_unlocked", false)):
 		return true
 	if dimension_has_progress(section_index):
 		return true
+	if section_index == 0:
+		return is_tutorial_dimension_complete() or main_path_has_progress()
 	return is_first_subsection_complete(section_index - 1)
 
 
@@ -363,6 +369,23 @@ func is_first_subsection_complete(section_index: int) -> bool:
 		if GameSession.get_level_stars(level.level_id) <= 0:
 			return false
 	return true
+
+
+## True once every Tutorial level has at least one star.
+func is_tutorial_dimension_complete() -> bool:
+	var tutorial := get_tutorial_section_index()
+	if tutorial < 0 or get_section_levels(tutorial).is_empty():
+		## No tutorial shipped: nothing to gate behind.
+		return true
+	return is_dimension_complete(tutorial)
+
+
+## True when any main-path (non side-branch) dimension has a starred level.
+func main_path_has_progress() -> bool:
+	for i in SECTIONS.size():
+		if not is_dimension_side_branch(i) and dimension_has_progress(i):
+			return true
+	return false
 
 
 func dimension_has_progress(section_index: int) -> bool:

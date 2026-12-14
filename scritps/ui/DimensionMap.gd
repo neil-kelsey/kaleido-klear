@@ -87,7 +87,7 @@ func _ready() -> void:
 	if _star_chart_tex == null:
 		push_warning("Missing baked star chart at %s — run bake_star_chart.gd" % STAR_CHART_PATH)
 	## Title-screen entry always frames furthest main-path progress, not the last
-	## diamond visited (Tutorial is a side branch and must not steal CURRENT).
+	## diamond visited (Tutorial only owns CURRENT until Twinkle Drift opens).
 	if not GameSession.pending_map_zoom_out:
 		GameSession.set_current_dimension(_focus_dimension_index())
 	elif not LevelCatalog.is_dimension_unlocked(GameSession.current_dimension_index):
@@ -453,12 +453,17 @@ func _draw() -> void:
 
 func _furthest_unlocked_dimension() -> int:
 	## Highest unlocked dimension on the main path (excludes Tutorial / side branches).
-	var best := 0
+	## Before Twinkle Drift opens (fresh install, or after Reset progress, until
+	## the Tutorial dimension is finished) CURRENT is the Tutorial.
+	var best := -1
 	for i in _positions.size():
 		if LevelCatalog.is_dimension_side_branch(i):
 			continue
 		if LevelCatalog.is_dimension_unlocked(i):
 			best = i
+	if best < 0:
+		var tutorial := LevelCatalog.get_tutorial_section_index()
+		return tutorial if tutorial >= 0 else 0
 	return best
 
 

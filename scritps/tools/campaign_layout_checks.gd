@@ -143,7 +143,14 @@ func _run() -> void:
 	gs.develop_mode = false
 	gs.level_stars.clear()
 
-	_check(catalog.is_dimension_unlocked(0), "dimension 1 is open with no stars")
+	_check(not catalog.is_dimension_unlocked(0), "Twinkle Drift stays locked with no stars until the Tutorial is complete")
+	_check(not gs.is_level_unlocked(d1[0] as LevelConfig), "first Twinkle Drift level is locked before the Tutorial is complete")
+	var tut: Array = catalog.get_section_levels(catalog.get_tutorial_section_index())
+	for i in tut.size() - 1:
+		gs.level_stars[(tut[i] as LevelConfig).level_id] = 1
+	_check(not catalog.is_dimension_unlocked(0), "Tutorial one level short does not unlock Twinkle Drift")
+	gs.level_stars[(tut[tut.size() - 1] as LevelConfig).level_id] = 1
+	_check(catalog.is_dimension_unlocked(0), "completing the Tutorial unlocks Twinkle Drift")
 	_check(not catalog.is_dimension_unlocked(1), "dimension 2 stays locked until the first subsection of D1 is complete")
 	_check(gs.is_level_unlocked(d1[0] as LevelConfig), "first D1 level is unlocked")
 	_check(not gs.is_level_unlocked(d1[1] as LevelConfig), "second D1 level waits for a star on the first")

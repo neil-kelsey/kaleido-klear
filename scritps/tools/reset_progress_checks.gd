@@ -86,8 +86,10 @@ func _process(_delta: float) -> bool:
 	gs.reset_progress()
 	gs.reset_tutorials()
 
-	var expected := [0]
-	_check(_unlocked_indices(gs, dim0) == expected, "dimension 1: only level 1 unlocked after reset (got %s)" % str(_unlocked_indices(gs, dim0)))
+	var expected: Array = []
+	_check(_unlocked_indices(gs, dim0) == expected, "Twinkle Drift: no level unlocked after reset, Tutorial comes first (got %s)" % str(_unlocked_indices(gs, dim0)))
+	var tut_i: int = lc.get_tutorial_section_index()
+	_check(_unlocked_indices(gs, lc.get_section_levels(tut_i)) == [0], "Tutorial: only its first level unlocked after reset")
 	for path in draft_paths:
 		var id: String = (path as String).get_file().get_basename()
 		_check(not cls.has_level(id), "stray draft %s is not a draft outside developer mode" % id)
@@ -104,7 +106,8 @@ func _process(_delta: float) -> bool:
 		if levels.is_empty():
 			continue
 		var section: Dictionary = lc.SECTIONS[section_index]
-		var should_open: bool = section_index == 0 or bool(section.get("starts_unlocked", false))
+		## Only the Tutorial (starts_unlocked) is open after a reset; Twinkle Drift waits for it.
+		var should_open: bool = bool(section.get("starts_unlocked", false))
 		_check(lc.is_dimension_unlocked(section_index) == should_open, "dimension %d open=%s after reset" % [section_index, should_open])
 		var want: Array = [0] if should_open else []
 		_check(_unlocked_indices(gs, levels) == want, "dimension %d unlocked levels %s" % [section_index, str(want)])
@@ -112,14 +115,17 @@ func _process(_delta: float) -> bool:
 	_check(not gs.has_seen_tutorial("basic_training_1") and gs.seen_tutorials.is_empty(), "tutorials cleared")
 	_check(not gs.has_seen_heart_tip(), "heart tip cleared by reset tutorials")
 	_check(gs.daily_completed.is_empty() and gs.daily_streak_current == 0 and gs.daily_streak_best == 0, "daily completions and streak cleared")
-	_check(gs.current_dimension_index == 0 and gs.selected_level == null, "map position back to start")
+	_check(gs.current_dimension_index == tut_i and gs.selected_level == null, "map position back to the Tutorial")
 
 	# --- the reset is on disk, not just in memory ---
 	gs._load_progress()
-	_check(_unlocked_indices(gs, dim0) == expected, "after reload: still only level 1 unlocked")
+	_check(_unlocked_indices(gs, dim0) == expected, "after reload: Twinkle Drift still locked")
 	_check(gs.level_stars.is_empty() and gs.seen_tutorials.is_empty() and not gs.heart_tip_seen, "after reload: no stars, no tutorials")
 
 	# --- normal progression still works after reset ---
+	for level in lc.get_section_levels(tut_i):
+		gs.record_level_stars(level, 1)
+	_check(_unlocked_indices(gs, dim0) == [0], "finishing the Tutorial opens Twinkle Drift level 1 only")
 	gs.record_level_stars(dim0[0], 1)
 	_check(_unlocked_indices(gs, dim0) == [0, 1], "clearing level 1 opens level 2 only")
 
