@@ -151,17 +151,30 @@ func _run() -> void:
 	_check(not catalog.is_dimension_unlocked(0), "Tutorial one level short does not unlock Twinkle Drift")
 	gs.level_stars[(tut[tut.size() - 1] as LevelConfig).level_id] = 1
 	_check(catalog.is_dimension_unlocked(0), "completing the Tutorial unlocks Twinkle Drift")
-	_check(not catalog.is_dimension_unlocked(1), "dimension 2 stays locked until the first subsection of D1 is complete")
+	_check(not catalog.is_dimension_unlocked(1), "dimension 2 stays locked until every level of D1 (both chapters) is complete")
 	_check(gs.is_level_unlocked(d1[0] as LevelConfig), "first D1 level is unlocked")
 	_check(not gs.is_level_unlocked(d1[1] as LevelConfig), "second D1 level waits for a star on the first")
 
 	var first30: Array[LevelConfig] = catalog.get_first_subsection_levels(0)
-	for i in 29:
+	for i in 30:
 		gs.level_stars[first30[i].level_id] = 1
-	_check(not catalog.is_dimension_unlocked(1), "29 of 30 in D1A does not unlock D2")
-	gs.level_stars[first30[29].level_id] = 1
-	_check(catalog.is_dimension_unlocked(1), "completing D1A (30 levels) unlocks D2")
-	_check(not catalog.is_dimension_complete(0), "D1 is not fully complete after only the first subsection")
+	_check(not catalog.is_dimension_unlocked(1), "completing only D1A (first 30 levels) does NOT unlock D2")
+	_check(catalog.is_first_subsection_complete(0) and not catalog.is_dimension_complete(0), "D1A done but D1 not complete")
+	var d1_all: Array[LevelConfig] = catalog.get_section_levels(0)
+	_check(d1_all.size() == 60, "D1 has 60 levels (30 + 30)")
+	for i in 59:
+		gs.level_stars[d1_all[i].level_id] = 1
+	_check(not catalog.is_dimension_unlocked(1), "59 of 60 in D1 does not unlock D2")
+	gs.level_stars[d1_all[59].level_id] = 1
+	_check(catalog.is_dimension_unlocked(1), "completing all 60 levels of D1 (both chapters) unlocks D2")
+	_check(catalog.is_dimension_complete(0), "D1 is fully complete")
+	_check(not catalog.is_dimension_unlocked(2), "D3 stays locked until D2 is complete")
+	# Legacy safety: a dimension the player already started stays open without the previous one being complete.
+	gs.level_stars.clear()
+	for lv in tut:
+		gs.level_stars[(lv as LevelConfig).level_id] = 1
+	gs.level_stars[(catalog.get_section_levels(1)[0] as LevelConfig).level_id] = 1
+	_check(catalog.is_dimension_unlocked(1) and not catalog.is_dimension_complete(0), "D2 already started stays open although D1 is incomplete")
 
 	# Existing stars later in a later dimension unlock that dimension and the prefix.
 	var d6: Array = catalog.get_section_levels(5)

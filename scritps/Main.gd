@@ -921,7 +921,13 @@ func _on_level_cleared(remaining_lives: int) -> void:
 		has_next_section = LevelCatalog.has_next_section(_current_level)
 		end_of_content = _is_campaign_end_of_content(_current_level)
 	if kleared_overlay != null:
-		kleared_overlay.show_result(stars, section_complete, has_next_section, end_of_content)
+		kleared_overlay.show_result(
+			stars,
+			section_complete,
+			has_next_section,
+			end_of_content,
+			GameSession.next_routes_to_unlock_ceremony(_current_level)
+		)
 		_sync_remove_ads_button()
 		kleared_overlay.play()
 	if not GameSession.audit_play:
@@ -1008,6 +1014,11 @@ func _on_next_level_pressed() -> void:
 
 
 func _advance_to_next_level() -> void:
+	## This win opened a new dimension: Next goes to the map, where the unlock
+	## ceremony plays, instead of on to another level.
+	if _won_level and GameSession.next_routes_to_unlock_ceremony(_current_level):
+		get_tree().change_scene_to_file(LEVEL_SELECT_SCENE)
+		return
 	var next_level := GameSession.get_next_level(_current_level)
 	if next_level != null:
 		GameSession.set_level(next_level)

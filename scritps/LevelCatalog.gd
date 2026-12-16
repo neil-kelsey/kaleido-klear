@@ -316,8 +316,8 @@ func is_dimension_unlocked(section_index: int) -> bool:
 	## Tutorial (and any other marked side branch) starts unlocked. The first
 	## main dimension (Twinkle Drift) opens once the Tutorial dimension is
 	## complete, so new players do the tutorial first. Each later main-path
-	## dimension opens once the previous dimension's first 30-level subsection
-	## is complete.
+	## dimension opens once EVERY level of the previous dimension (both
+	## 30-level chapters, 60 levels) has a star.
 	## Existing stars anywhere on the main path also keep Twinkle Drift open,
 	## and existing stars in a dimension unlock it, so players upgrading from
 	## builds where Twinkle Drift started open (or after a reshuffle) are not
@@ -329,7 +329,7 @@ func is_dimension_unlocked(section_index: int) -> bool:
 		return true
 	if section_index == 0:
 		return is_tutorial_dimension_complete() or main_path_has_progress()
-	return is_first_subsection_complete(section_index - 1)
+	return is_dimension_complete(section_index - 1)
 
 
 func is_dimension_complete(section_index: int) -> bool:
@@ -346,6 +346,7 @@ func is_dimension_complete(section_index: int) -> bool:
 
 
 ## First chapter in the sorted section (two subsections of 30 in the campaign).
+## Not used by the unlock rule any more (that needs the whole previous dimension).
 func get_first_subsection_levels(section_index: int) -> Array[LevelConfig]:
 	var out: Array[LevelConfig] = []
 	var levels := get_section_levels(section_index)

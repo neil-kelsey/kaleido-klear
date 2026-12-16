@@ -25,21 +25,10 @@ const STAR_FILLED_COLOR := Color(0.98, 0.82, 0.2, 1.0)
 const STAR_EMPTY_COLOR := Color(1.0, 1.0, 1.0, 0.38)
 const STAR_FONT_SIZE := 140
 
-const BURST_COUNT := 58
-const SPARKLE_COUNT := 18
+const ConfettiBurst := preload("res://scritps/ui/ConfettiBurst.gd")
+
 const MAX_FALL_SEC := 16.0
 const LAYER_STING := 100
-
-const DIAMOND_COLORS := [
-	Color(0.00, 0.72, 0.92),
-	Color(0.22, 0.42, 0.95),
-	Color(0.68, 0.24, 0.95),
-	Color(0.95, 0.18, 0.62),
-	Color(0.95, 0.45, 0.12),
-	Color(0.92, 0.72, 0.08),
-	Color(0.12, 0.78, 0.38),
-	Color(0.42, 0.92, 0.22),
-]
 
 @onready var blocker: ColorRect = %Blocker
 @onready var brand_root: Control = %BrandRoot
@@ -57,13 +46,12 @@ const DIAMOND_COLORS := [
 @onready var remove_ads_button: MenuActionButton = %RemoveAdsButton
 @onready var share_button: MenuActionButton = %ShareButton
 
-var _bits: Array[Dictionary] = []
+var _confetti := ConfettiBurst.new()
 var _open := false
 var _results_shown := false
 var _playtest_mode := false
 var _playing_particles := false
 var _elapsed := 0.0
-var _gravity := 2100.0
 var _brand_tween: Tween = null
 var _results_tween: Tween = null
 var _results_timer: SceneTreeTimer = null
@@ -100,7 +88,7 @@ func play() -> void:
 	_results_shown = false
 	_playing_particles = false
 	_elapsed = 0.0
-	_bits.clear()
+	_confetti.clear()
 	brand_root.visible = not _playtest_mode
 	brand_root.modulate = Color(1, 1, 1, 0)
 	brand_root.scale = Vector2(0.86, 0.86)
@@ -138,12 +126,16 @@ func show_result(
 	stars: int,
 	section_complete: bool = false,
 	has_next_section: bool = false,
-	end_of_content: bool = false
+	end_of_content: bool = false,
+	unlock_ceremony: bool = false
 ) -> void:
 	_playtest_mode = false
 	_set_standard_layout(true)
 	if GameSession.audit_play:
 		next_level_button.label_text = tr("UI_BACK_TO_LEVEL_AUDIT")
+	elif unlock_ceremony:
+		## This win opened a new dimension: Continue leads to the unlock ceremony on the map.
+		next_level_button.label_text = tr("UI_CONTINUE")
 	elif end_of_content:
 		## Nothing left to play yet: don't offer Next, send them back to dimensions.
 		next_level_button.label_text = tr("UI_BACK_TO_LEVEL_SELECT")
@@ -183,7 +175,7 @@ func hide_overlay() -> void:
 	blocker.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	visible = false
 	_playing_particles = false
-	_bits.clear()
+	_confetti.clear()
 	set_process(false)
 	process_mode = Node.PROCESS_MODE_DISABLED
 	if particle_layer != null:
@@ -295,12 +287,12 @@ func _process(delta: float) -> void:
 	if not _playing_particles:
 		return
 	_elapsed += delta
-	_step_bits(delta)
+	_confetti.step(delta, get_viewport_rect().size)
 	if particle_layer != null:
 		particle_layer.queue_redraw()
 	if _elapsed > MAX_FALL_SEC:
-		_bits.clear()
-	if _bits.is_empty():
+		_confetti.clear()
+	if _confetti.is_empty():
 		_playing_particles = false
 		if particle_layer != null:
 			particle_layer.queue_redraw()
@@ -390,63 +382,7 @@ func _spawn_origin() -> Vector2:
 
 
 func _spawn_burst() -> void:
-	_bits.clear()
-	var origin := _spawn_origin()
-	var vp := get_viewport_rect().size
-	_gravity = maxf(vp.y * 0.55, 420.0)
-	var scale := maxf(vp.y / 915.0, 0.85)
-	for i in BURST_COUNT:
-		_bits.append(_make_bit(origin, scale, false))
-	for i in SPARKLE_COUNT:
-		_bits.append(_make_bit(origin, scale, true))
-
-
-func _make_bit(origin: Vector2, scale: float, sparkle: bool) -> Dictionary:
-	var angle := randf() * TAU
-	if randf() < 0.62:
-		angle = lerp_angle(angle, -PI * 0.5, randf_range(0.35, 0.88))
-	var speed := randf_range(280.0, 680.0) * scale
-	if sparkle:
-		speed *= randf_range(0.55, 0.9)
-	var vel := Vector2.from_angle(angle) * speed
-	vel.y -= randf_range(80.0, 280.0) * scale
-	var length := randf_range(22.0, 46.0) * scale
-	if sparkle:
-		length *= randf_range(0.38, 0.58)
-	var width := length * randf_range(0.18, 0.30)
-	if sparkle:
-		width = length * randf_range(0.32, 0.46)
-	var color: Color = DIAMOND_COLORS[randi() % DIAMOND_COLORS.size()]
-	if sparkle:
-		color = Color(1.0, 1.0, 1.0, 0.96)
-	return {
-		"pos": origin + vel.normalized() * randf_range(4.0, 18.0),
-		"vel": vel,
-		"rot": vel.angle() + PI * 0.5,
-		"length": length,
-		"width": width,
-		"color": color,
-		"sparkle": sparkle,
-	}
-
-
-func _step_bits(delta: float) -> void:
-	var vp := get_viewport_rect().size
-	var pad := 90.0
-	var next: Array[Dictionary] = []
-	for bit in _bits:
-		var vel: Vector2 = bit.vel
-		vel.y += _gravity * delta
-		vel *= exp(-0.55 * delta)
-		bit.vel = vel
-		bit.pos = bit.pos + vel * delta
-		if vel.length() > 28.0:
-			var align := vel.angle() + PI * 0.5
-			bit.rot = lerp_angle(bit.rot, align, 1.0 - exp(-14.0 * delta))
-		var pos: Vector2 = bit.pos
-		if pos.y < vp.y + pad and pos.x > -pad and pos.x < vp.x + pad:
-			next.append(bit)
-	_bits = next
+	_confetti.spawn(_spawn_origin(), get_viewport_rect().size)
 
 
 func _kill_brand_tween() -> void:
@@ -507,39 +443,4 @@ func _is_dismiss_press(event: InputEvent) -> bool:
 
 
 func draw_particles_on(item: CanvasItem) -> void:
-	for bit in _bits:
-		_draw_diamond(item, bit)
-
-
-func _draw_diamond(item: CanvasItem, bit: Dictionary) -> void:
-	var pos: Vector2 = bit.pos
-	var rot: float = bit.rot
-	var half_l: float = bit.length * 0.5
-	var half_w: float = bit.width * 0.5
-	var local := PackedVector2Array([
-		Vector2(0.0, -half_l),
-		Vector2(half_w, 0.0),
-		Vector2(0.0, half_l),
-		Vector2(-half_w, 0.0),
-	])
-	var pts := PackedVector2Array()
-	var cs := cos(rot)
-	var sn := sin(rot)
-	for p in local:
-		pts.append(pos + Vector2(p.x * cs - p.y * sn, p.x * sn + p.y * cs))
-	var color: Color = bit.color
-	var shadow := Color(0.05, 0.06, 0.1, 0.28)
-	var shadow_pts := PackedVector2Array()
-	var shadow_off := Vector2(0.0, bit.length * 0.08)
-	for p in pts:
-		shadow_pts.append(p + shadow_off)
-	item.draw_colored_polygon(shadow_pts, shadow)
-	if bit.sparkle:
-		var glow := color
-		glow.a = 0.22
-		var glow_pts := PackedVector2Array()
-		for p in local:
-			var q := p * 1.55
-			glow_pts.append(pos + Vector2(q.x * cs - q.y * sn, q.x * sn + q.y * cs))
-		item.draw_colored_polygon(glow_pts, glow)
-	item.draw_colored_polygon(pts, color)
+	_confetti.draw_on(item)

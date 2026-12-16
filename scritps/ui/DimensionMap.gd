@@ -46,6 +46,25 @@ const NEBULA_BRIGHT_WASHED := 1.22
 const NEBULA_WASH_OUT := 0.82
 const NEBULA_WASHED_MODULATE := Color(1.0, 1.0, 1.02, 0.68)
 const WASHED_RIM := Color(0.82, 0.84, 0.88, 0.38)
+const ENABLED_RIM := Color(1, 1, 1, 0.45)
+
+const ConfettiBurst := preload("res://scritps/ui/ConfettiBurst.gd")
+
+## New-dimension unlock ceremony (total ~3.3 s): hold on the previous dimension,
+## ease up the path to the new one, open its lock, then fade it from the
+## disabled to the enabled look under a confetti burst.
+const CEREMONY_HOLD := 0.35
+const CEREMONY_SCROLL := 1.2
+const CEREMONY_SWAP := 0.35
+const CEREMONY_BEAT := 0.15
+const CEREMONY_LOCK_OPEN := 0.55
+const CEREMONY_STYLE := 0.6
+const CEREMONY_SETTLE := 0.35
+const CEREMONY_POP := 0.12
+const CEREMONY_CONFETTI_BURST := 70
+const CEREMONY_CONFETTI_SPARKLES := 24
+
+signal ceremony_finished(dimension: int)
 
 @onready var camera: Camera2D = $Camera2D
 @onready var back_button: CircleBackButton = %BackButton
@@ -78,23 +97,38 @@ var _white_fade: ColorRect
 var _path_hint: Label
 var _last_select_msec := 0
 
+var _ceremony_active := false
+var _ceremony_from := -1
+var _ceremony_to := -1
+var _ceremony_revealed := false
+var _ceremony_lock_t := 0.0
+var _ceremony_style_t := 0.0
+var _ceremony_swap_t := 0.0
+var _ceremony_tween: Tween
+var _confetti_canvas: _ConfettiCanvas
+
 
 func _ready() -> void:
 	_map_font = MAP_FONT
 	_map_order = LevelCatalog.get_dimension_map_order()
 	_positions = LevelCatalog.build_dimension_positions(168.0)
+	_setup_ceremony_plan()
 	_star_chart_tex = load(STAR_CHART_PATH) as Texture2D
 	if _star_chart_tex == null:
 		push_warning("Missing baked star chart at %s — run bake_star_chart.gd" % STAR_CHART_PATH)
 	## Title-screen entry always frames furthest main-path progress, not the last
 	## diamond visited (Tutorial only owns CURRENT until Twinkle Drift opens).
-	if not GameSession.pending_map_zoom_out:
-		GameSession.set_current_dimension(_focus_dimension_index())
-	elif not LevelCatalog.is_dimension_unlocked(GameSession.current_dimension_index):
-		GameSession.set_current_dimension(_focus_dimension_index())
-	_selected_index = _focus_dimension_index() if not GameSession.pending_map_zoom_out else clampi(
-		GameSession.current_dimension_index, 0, maxi(_positions.size() - 1, 0)
-	)
+	if _ceremony_active:
+		## The ceremony frames the dimension we just finished and moves on itself.
+		_selected_index = _ceremony_from
+	else:
+		if not GameSession.pending_map_zoom_out:
+			GameSession.set_current_dimension(_focus_dimension_index())
+		elif not LevelCatalog.is_dimension_unlocked(GameSession.current_dimension_index):
+			GameSession.set_current_dimension(_focus_dimension_index())
+		_selected_index = _focus_dimension_index() if not GameSession.pending_map_zoom_out else clampi(
+			GameSession.current_dimension_index, 0, maxi(_positions.size() - 1, 0)
+		)
 	_ensure_chart_sprite()
 	_ensure_nebula_effects()
 	_sync_nebulas()
@@ -104,7 +138,11 @@ func _ready() -> void:
 	back_button.pressed.connect(_on_back_pressed)
 	get_viewport().size_changed.connect(_clamp_camera_to_strip)
 	queue_redraw()
-	var zoom_out := GameSession.pending_map_zoom_out
+	var zoom_out := GameSession.pending_map_zoom_out and not _ceremony_active
+	if _ceremony_active:
+		camera.zoom = Vector2(INTRO_ZOOM_END, INTRO_ZOOM_END)
+		camera.position = _camera_pos_to_frame_dimension(_ceremony_from)
+		_clamp_camera_to_strip()
 	if zoom_out:
 		## Cover the first frame so the map doesn't flash before the reverse dive.
 		if _white_fade != null:
@@ -117,7 +155,12 @@ func _ready() -> void:
 		if idx < _positions.size():
 			camera.position = _positions[idx]
 	await get_tree().process_frame
-	if GameSession.consume_map_zoom_out():
+	if _ceremony_active:
+		## Arriving from the level list's back button leaves a white wipe up.
+		GameSession.consume_map_zoom_out()
+		GameSession.fade_scene_wipe_out(0.3)
+		_play_ceremony()
+	elif GameSession.consume_map_zoom_out():
 		_play_exit_zoom_out()
 	else:
 		_clamp_camera_to_strip()
@@ -207,17 +250,17 @@ func _sync_nebulas() -> void:
 		if i >= _positions.size():
 			fx.visible = false
 			continue
-		var selected := i == _selected_index
-		var unlocked := LevelCatalog.is_dimension_unlocked(i)
+		var enabled := _nebula_blend(i)
 		fx.visible = true
-		var dsize := DIAMOND_SIZE if selected else PATH_DIAMOND_SIZE
-		if selected and unlocked:
+		var dsize := _tile_size(i)
+		if enabled > 0.0:
 			fx.configure_diamond(
 				_positions[i],
 				dsize,
-				NEBULA_BRIGHT_SELECTED,
+				lerpf(NEBULA_BRIGHT_WASHED, NEBULA_BRIGHT_SELECTED, enabled),
 				true,
-				Color.WHITE
+				NEBULA_WASHED_MODULATE.lerp(Color.WHITE, enabled),
+				lerpf(NEBULA_WASH_OUT, 0.0, enabled)
 			)
 		else:
 			fx.configure_diamond(
@@ -382,7 +425,7 @@ func _clamp_camera_to_strip() -> void:
 
 
 func _process(delta: float) -> void:
-	if _intro_playing or _panning:
+	if _intro_playing or _panning or _ceremony_active:
 		return
 	if _pan_velocity.length_squared() < PAN_STOP_SPEED * PAN_STOP_SPEED:
 		_pan_velocity = Vector2.ZERO
@@ -424,7 +467,7 @@ func _draw() -> void:
 		var from_p := _path_edge_point(from_c, to_c, from_i)
 		var to_p := _path_edge_point(to_c, from_c, to_i)
 		var col := LevelCatalog.get_dimension_color(to_i)
-		if LevelCatalog.is_dimension_unlocked(to_i):
+		if _dim_open_visual(to_i):
 			draw_line(from_p, to_p, col, LINE_WIDTH, true)
 		else:
 			_draw_dashed_line(from_p, to_p, col.lightened(0.15), LINE_WIDTH)
@@ -434,11 +477,11 @@ func _draw() -> void:
 	for i in _positions.size():
 		var pos: Vector2 = _positions[i]
 		var theme := LevelCatalog.get_dimension_color(i)
-		var unlocked := LevelCatalog.is_dimension_unlocked(i)
+		var enabled := _enabled_blend(i)
 		var is_progress := i == progress
-		var is_selected := i == _selected_index
-		if is_selected:
-			_draw_diamond(pos, DIAMOND_SIZE, theme, is_progress, true, unlocked)
+		var is_big := _is_big(i)
+		if is_big:
+			_draw_diamond(pos, _tile_size(i), theme, is_progress, true, enabled)
 			_draw_dimension_label(pos, i, theme)
 			if LevelCatalog.is_dimension_complete(i):
 				if LevelCatalog.is_dimension_perfect(i):
@@ -448,7 +491,9 @@ func _draw() -> void:
 			if is_progress:
 				_draw_current_badge(pos, DIAMOND_SIZE, theme)
 		else:
-			_draw_path_diamond(pos, i, theme, unlocked)
+			_draw_path_diamond(pos, i, theme, enabled)
+		if _ceremony_active and i == _ceremony_to:
+			_draw_ceremony_lock(pos, _tile_size(i))
 
 
 func _furthest_unlocked_dimension() -> int:
@@ -459,7 +504,7 @@ func _furthest_unlocked_dimension() -> int:
 	for i in _positions.size():
 		if LevelCatalog.is_dimension_side_branch(i):
 			continue
-		if LevelCatalog.is_dimension_unlocked(i):
+		if _dim_open_visual(i):
 			best = i
 	if best < 0:
 		var tutorial := LevelCatalog.get_tutorial_section_index()
@@ -468,9 +513,7 @@ func _furthest_unlocked_dimension() -> int:
 
 
 func _path_marker_radius(index: int) -> float:
-	if index == _selected_index:
-		return DIAMOND_SIZE * 0.5
-	return PATH_DIAMOND_SIZE * 0.5
+	return _tile_size(index) * 0.5
 
 
 func _path_edge_point(center: Vector2, toward: Vector2, index: int) -> Vector2:
@@ -503,27 +546,28 @@ func _draw_diamond(
 	theme: Color,
 	_is_progress: bool,
 	is_selected: bool,
-	unlocked: bool
+	enabled: float
 ) -> void:
 	if is_selected:
 		NebulaEffect.draw_selection_glow(self, center, size, theme)
 
 	var pts := _diamond_points(center, size)
-	var rim := Color(1, 1, 1, 0.45) if unlocked else WASHED_RIM
+	var rim := WASHED_RIM.lerp(ENABLED_RIM, enabled)
 	draw_polyline(pts + PackedVector2Array([pts[0]]), rim, 1.5, true)
 
-	if not unlocked:
+	if enabled <= 0.0 and not _is_ceremony_tile_at(center):
 		FaVector.draw_lock(self, center, size * 0.34)
 
 
-func _draw_path_diamond(center: Vector2, index: int, theme: Color, unlocked: bool) -> void:
-	var size := PATH_DIAMOND_SIZE
+func _draw_path_diamond(center: Vector2, index: int, theme: Color, enabled: float) -> void:
+	var size := _tile_size(index)
 	var pts := _diamond_points(center, size)
 	var outline := pts + PackedVector2Array([pts[0]])
-	var rim := Color(theme.r, theme.g, theme.b, 0.92 if unlocked else 0.75)
-	draw_polyline(outline, rim, 1.8 if unlocked else 1.6, true)
-	if not unlocked:
-		FaVector.draw_lock(self, center, size * 0.34)
+	var rim := Color(theme.r, theme.g, theme.b, lerpf(0.75, 0.92, enabled))
+	draw_polyline(outline, rim, lerpf(1.6, 1.8, enabled), true)
+	if enabled <= 0.0:
+		if not (_ceremony_active and index == _ceremony_to):
+			FaVector.draw_lock(self, center, size * 0.34)
 	elif LevelCatalog.is_dimension_perfect(index):
 		FaVector.draw_award_star(self, center, size * 0.18)
 	elif LevelCatalog.is_dimension_complete(index):
@@ -582,6 +626,13 @@ func _draw_dashed_line(from_p: Vector2, to_p: Vector2, color: Color, width: floa
 
 
 func _unhandled_input(event: InputEvent) -> void:
+	if _ceremony_active:
+		## Input is locked while the unlock ceremony plays; a tap fast-forwards it
+		## to the end state and never reaches a tile.
+		if _is_press_event(event):
+			_skip_ceremony()
+		_mark_input_handled()
+		return
 	if _navigating or _dive_progress > 0.0:
 		return
 	if event is InputEventMouseButton:
@@ -898,6 +949,9 @@ func _set_camera_position_clamped(pos: Vector2) -> void:
 
 
 func _on_back_pressed() -> void:
+	if _ceremony_active:
+		_skip_ceremony()
+		return
 	if _navigating:
 		return
 	_navigating = true
@@ -906,3 +960,235 @@ func _on_back_pressed() -> void:
 
 func handle_back() -> void:
 	_on_back_pressed()
+
+
+# ---------------------------------------------------------------------------
+# New-dimension unlock ceremony
+# ---------------------------------------------------------------------------
+
+## Reads the persisted pending unlock (if any) and arms the ceremony state
+## before the first draw, so the new tile already looks locked.
+func _setup_ceremony_plan() -> void:
+	_ceremony_active = false
+	_ceremony_revealed = false
+	_ceremony_lock_t = 0.0
+	_ceremony_style_t = 0.0
+	_ceremony_swap_t = 0.0
+	var entry := GameSession.peek_dimension_unlock()
+	if entry.is_empty():
+		return
+	_map_order = LevelCatalog.get_dimension_map_order()
+	var to := int(entry.get("dimension", -1))
+	if to < 0 or to >= _positions.size():
+		GameSession.consume_dimension_unlock(to)
+		return
+	var from := int(entry.get("from", -1))
+	if from < 0 or from >= _positions.size() or from == to:
+		var slot := _map_order.find(to)
+		from = _map_order[slot - 1] if slot > 0 else to
+	_ceremony_from = from
+	_ceremony_to = to
+	_ceremony_active = true
+
+
+func is_ceremony_active() -> bool:
+	return _ceremony_active
+
+
+func _is_press_event(event: InputEvent) -> bool:
+	if event is InputEventMouseButton:
+		var mb := event as InputEventMouseButton
+		return mb.pressed and mb.button_index == MOUSE_BUTTON_LEFT
+	if event is InputEventScreenTouch:
+		return (event as InputEventScreenTouch).pressed
+	return false
+
+
+func _is_ceremony_tile_at(center: Vector2) -> bool:
+	return _ceremony_active and _ceremony_to >= 0 and _ceremony_to < _positions.size() \
+		and center.is_equal_approx(_positions[_ceremony_to])
+
+
+## True while the diamond should be drawn at the big "focused" size. Mid-swap
+## neither the old nor the new tile is, because both are resizing.
+func _is_big(index: int) -> bool:
+	if index != _selected_index:
+		return false
+	return not (_ceremony_active and _ceremony_swap_t > 0.0 and _ceremony_swap_t < 1.0)
+
+
+func _tile_size(index: int) -> float:
+	var size := PATH_DIAMOND_SIZE
+	if _ceremony_active and _ceremony_swap_t > 0.0 and _ceremony_swap_t < 1.0:
+		if index == _ceremony_from:
+			size = lerpf(DIAMOND_SIZE, PATH_DIAMOND_SIZE, _ceremony_swap_t)
+		elif index == _ceremony_to:
+			size = lerpf(PATH_DIAMOND_SIZE, DIAMOND_SIZE, _ceremony_swap_t)
+	elif index == _selected_index:
+		size = DIAMOND_SIZE
+	if _ceremony_active and index == _ceremony_to and _ceremony_revealed:
+		size *= 1.0 + CEREMONY_POP * sin(PI * clampf(_ceremony_style_t, 0.0, 1.0))
+	return size
+
+
+## Open/closed for drawing: the ceremony tile counts as locked until the reveal.
+func _dim_open_visual(index: int) -> bool:
+	if _ceremony_active and index == _ceremony_to and not _ceremony_revealed:
+		return false
+	return LevelCatalog.is_dimension_unlocked(index)
+
+
+## Strength of the rich "focused + enabled" nebula look. The tile being left
+## fades out of it while it shrinks, instead of snapping to the washed look.
+func _nebula_blend(index: int) -> float:
+	if _ceremony_active and _ceremony_swap_t > 0.0 and _ceremony_swap_t < 1.0:
+		if index == _ceremony_from:
+			return 1.0 - _ceremony_swap_t
+		return 0.0
+	return _enabled_blend(index) if _is_big(index) else 0.0
+
+
+## 0 = disabled (locked) styling, 1 = enabled styling.
+func _enabled_blend(index: int) -> float:
+	if _ceremony_active and index == _ceremony_to:
+		return _ceremony_style_t if _ceremony_revealed else 0.0
+	return 1.0 if LevelCatalog.is_dimension_unlocked(index) else 0.0
+
+
+func _play_ceremony() -> void:
+	_pan_velocity = Vector2.ZERO
+	set_process(false)
+	if _ceremony_tween:
+		_ceremony_tween.kill()
+	var from_pos := _camera_pos_to_frame_dimension(_ceremony_from)
+	var to_pos := _camera_pos_to_frame_dimension(_ceremony_to)
+	var tw := create_tween()
+	_ceremony_tween = tw
+	tw.tween_interval(CEREMONY_HOLD)
+	tw.tween_method(_set_camera_position_clamped, from_pos, to_pos, CEREMONY_SCROLL) \
+		.set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_IN_OUT)
+	tw.parallel().tween_method(_set_ceremony_swap, 0.0, 1.0, CEREMONY_SWAP) \
+		.set_delay(CEREMONY_SCROLL - CEREMONY_SWAP).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+	tw.tween_interval(CEREMONY_BEAT)
+	tw.tween_callback(Haptics.light)
+	tw.tween_method(_set_ceremony_lock, 0.0, 1.0, CEREMONY_LOCK_OPEN) \
+		.set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	tw.tween_callback(_ceremony_reveal)
+	tw.tween_method(_set_ceremony_style, 0.0, 1.0, CEREMONY_STYLE) \
+		.set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
+	tw.tween_interval(CEREMONY_SETTLE)
+	tw.tween_callback(_finish_ceremony)
+
+
+func _set_ceremony_swap(t: float) -> void:
+	_ceremony_swap_t = t
+	if t >= 1.0 and _selected_index != _ceremony_to:
+		_selected_index = _ceremony_to
+		_sync_path_hint()
+	queue_redraw()
+
+
+func _set_ceremony_lock(t: float) -> void:
+	_ceremony_lock_t = t
+	queue_redraw()
+
+
+func _set_ceremony_style(t: float) -> void:
+	_ceremony_style_t = t
+	queue_redraw()
+
+
+## Lock has opened: the dimension now counts as open (CURRENT badge, solid path
+## line) and the diamond fades to its enabled look under a confetti burst.
+func _ceremony_reveal() -> void:
+	_ceremony_revealed = true
+	Sfx.play_swoosh()
+	Haptics.medium()
+	_spawn_ceremony_confetti()
+	queue_redraw()
+
+
+func _spawn_ceremony_confetti() -> void:
+	if _confetti_canvas == null or not is_instance_valid(_confetti_canvas):
+		var root := get_node_or_null("UI/Root") as Control
+		if root == null:
+			return
+		_confetti_canvas = _ConfettiCanvas.new()
+		_confetti_canvas.name = "UnlockConfetti"
+		_confetti_canvas.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		_confetti_canvas.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		root.add_child(_confetti_canvas)
+	var screen := get_viewport().get_canvas_transform() * _positions[_ceremony_to]
+	_confetti_canvas.burst(
+		screen,
+		get_viewport_rect().size,
+		CEREMONY_CONFETTI_BURST,
+		CEREMONY_CONFETTI_SPARKLES
+	)
+
+
+func _skip_ceremony() -> void:
+	if not _ceremony_active:
+		return
+	if _ceremony_tween:
+		_ceremony_tween.kill()
+		_ceremony_tween = null
+	_ceremony_swap_t = 1.0
+	_selected_index = _ceremony_to
+	_ceremony_lock_t = 1.0
+	_ceremony_revealed = true
+	_ceremony_style_t = 1.0
+	camera.position = _camera_pos_to_frame_dimension(_ceremony_to)
+	_clamp_camera_to_strip()
+	_finish_ceremony()
+
+
+func _finish_ceremony() -> void:
+	if not _ceremony_active:
+		return
+	var to := _ceremony_to
+	_ceremony_tween = null
+	_ceremony_swap_t = 1.0
+	_ceremony_style_t = 1.0
+	_ceremony_lock_t = 1.0
+	_ceremony_revealed = true
+	_selected_index = to
+	_ceremony_active = false
+	_ceremony_from = -1
+	_ceremony_to = -1
+	## One-shot: persisted as seen, and the new dimension becomes CURRENT.
+	GameSession.consume_dimension_unlock(to)
+	GameSession.set_current_dimension(to)
+	## The tap that fast-forwarded must not also open the tile.
+	_last_select_msec = Time.get_ticks_msec()
+	_sync_nebulas()
+	_sync_path_hint()
+	queue_redraw()
+	ceremony_finished.emit(to)
+
+
+## Padlock on the new tile: shackle lifts and swings clear, then the whole lock
+## pops (scales up) and fades as the tile takes on its enabled styling.
+func _draw_ceremony_lock(center: Vector2, size: float) -> void:
+	var fade := 1.0 - smoothstep(0.0, 0.7, _ceremony_style_t) if _ceremony_revealed else 1.0
+	var pop := 1.0 + 0.45 * ease(_ceremony_style_t if _ceremony_revealed else 0.0, 0.5)
+	FaVector.draw_lock_opening(self, center, size * 0.34 * pop, _ceremony_lock_t, fade)
+
+
+## Confetti is drawn on the screen-space UI layer so it can fall past the tile.
+class _ConfettiCanvas extends Control:
+	var _burst := ConfettiBurst.new()
+
+	func burst(origin: Vector2, viewport_size: Vector2, count: int, sparkles: int) -> void:
+		_burst.spawn(origin, viewport_size, count, sparkles)
+		set_process(true)
+		queue_redraw()
+
+	func _process(delta: float) -> void:
+		_burst.step(delta, get_viewport_rect().size)
+		queue_redraw()
+		if _burst.is_empty():
+			set_process(false)
+
+	func _draw() -> void:
+		_burst.draw_on(self)

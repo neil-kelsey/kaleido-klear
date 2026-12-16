@@ -43,6 +43,8 @@ func _write(path: String, text: String) -> void:
 ## Loads the real dimension map scene and returns the section index it marks CURRENT.
 func _map_current(gs: Node) -> int:
 	gs.pending_map_zoom_out = false
+	## These checks are about CURRENT, not the unlock ceremony (dimension_unlock_checks covers it).
+	gs.pending_dimension_unlocks.clear()
 	var map: Node = load("res://scenes/ui/dimension_map.tscn").instantiate()
 	root.add_child(map)
 	await process_frame
@@ -103,11 +105,17 @@ func _run() -> void:
 	_check(not lc.is_dimension_unlocked(1), "Tutorial complete: Dewfall Nebula still locked")
 	_check(await _map_current(gs) == 0, "Tutorial complete: CURRENT is Twinkle Drift (2/9)")
 
-	# --- order continues: first 30 of Twinkle Drift open Dewfall Nebula ---
+	# --- order continues: ALL 60 levels of Twinkle Drift (both chapters) open Dewfall Nebula ---
 	var first30: Array = lc.get_first_subsection_levels(0)
 	for level in first30:
 		gs.record_level_stars(level, 1)
-	_check(lc.is_dimension_unlocked(1), "Twinkle Drift first subsection complete: Dewfall Nebula unlocked")
+	_check(not lc.is_dimension_unlocked(1), "Twinkle Drift first subsection complete: Dewfall Nebula still locked")
+	var all_d0: Array = lc.get_section_levels(0)
+	for i in all_d0.size() - 1:
+		gs.record_level_stars(all_d0[i], 1)
+	_check(not lc.is_dimension_unlocked(1), "Twinkle Drift one level short of 60: Dewfall Nebula still locked")
+	gs.record_level_stars(all_d0[all_d0.size() - 1], 1)
+	_check(lc.is_dimension_unlocked(1), "Twinkle Drift fully complete: Dewfall Nebula unlocked")
 	_check(await _map_current(gs) == 1, "CURRENT moves on to Dewfall Nebula")
 
 	# --- reset progress (then reset tutorials, as Neil did) ---

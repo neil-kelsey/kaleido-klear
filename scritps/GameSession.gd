@@ -65,6 +65,10 @@ var active_daily_level_id: String = ""
 var seen_tutorials: Dictionary = {}
 ## One-time in-game tip after the first heart loss (persists in progress.json).
 var heart_tip_seen: bool = false
+## Newly opened dimensions whose unlock ceremony hasn't been shown yet. Persisted so
+## a close before the map opens still plays it next time (once). Entries:
+## {"dimension": opened section, "from": section of the level that opened it, "level": that level_id}.
+var pending_dimension_unlocks: Array[Dictionary] = []
 const DAILY_PUZZLES_SCENE := "res://scenes/ui/daily_puzzles.tscn"
 var _scene_wipe: ColorRect
 var _scene_wipe_tween: Tween
@@ -452,10 +456,104 @@ func record_level_stars(level: LevelConfig, stars: int, perfect: bool = false) -
 	var next_perfect := already_perfect or perfect
 	if next == previous and previous > 0 and next_perfect == already_perfect:
 		return
+	## Snapshot which dimensions are open before this win lands, so only a
+	## dimension this very win opens gets a ceremony (never legacy unlocks).
+	var celebrate := unlock_ceremony_applies(level)
+	var unlocked_before: Array[int] = []
+	if celebrate:
+		unlocked_before = _unlocked_dimension_snapshot()
 	level_stars[id] = next
 	level_perfect[id] = next_perfect
+	if celebrate:
+		_queue_dimension_unlocks(unlocked_before, level)
 	## Write immediately so a phone close after clear still keeps the stars.
 	_save_progress()
+
+
+## Unlock ceremonies only follow real campaign wins: not develop mode, playtests,
+## level-audit play, dailies (or any other playlist).
+func unlock_ceremony_applies(level: LevelConfig) -> bool:
+	if level == null or develop_mode or playtest_mode or audit_play:
+		return false
+	if is_daily_play(level) or not active_level_playlist.is_empty():
+		return false
+	return true
+
+
+func _unlocked_dimension_snapshot() -> Array[int]:
+	var out: Array[int] = []
+	for i in LevelCatalog.get_dimension_count():
+		if LevelCatalog.is_dimension_unlocked(i):
+			out.append(i)
+	return out
+
+
+func _queue_dimension_unlocks(unlocked_before: Array[int], level: LevelConfig) -> void:
+	var context: Dictionary = LevelCatalog.find_level_context(level.level_id)
+	if context.is_empty():
+		return
+	var from_section := int(context.section_index)
+	for i in LevelCatalog.get_dimension_count():
+		if unlocked_before.has(i) or not LevelCatalog.is_dimension_unlocked(i):
+			continue
+		if _pending_unlock_index(i) >= 0:
+			continue
+		pending_dimension_unlocks.append({
+			"dimension": i,
+			"from": from_section,
+			"level": level.level_id,
+		})
+
+
+func _pending_unlock_index(dimension: int) -> int:
+	for k in pending_dimension_unlocks.size():
+		if int(pending_dimension_unlocks[k].get("dimension", -1)) == dimension:
+			return k
+	return -1
+
+
+## First pending unlock still worth showing ({} when none). Entries for
+## dimensions that are no longer open (e.g. after Reset progress) are dropped.
+## Develop mode never plays a ceremony and leaves the queue untouched.
+func peek_dimension_unlock() -> Dictionary:
+	if develop_mode:
+		return {}
+	var pruned := false
+	while not pending_dimension_unlocks.is_empty():
+		var entry: Dictionary = pending_dimension_unlocks[0]
+		var dim := int(entry.get("dimension", -1))
+		if dim >= 0 and dim < LevelCatalog.get_dimension_count() and LevelCatalog.is_dimension_unlocked(dim):
+			return entry.duplicate()
+		pending_dimension_unlocks.remove_at(0)
+		pruned = true
+	if pruned:
+		_save_progress()
+	return {}
+
+
+func has_pending_dimension_unlock() -> bool:
+	return not peek_dimension_unlock().is_empty()
+
+
+## Removes (and persists) the pending ceremony for one dimension. One-shot.
+func consume_dimension_unlock(dimension: int) -> void:
+	var k := _pending_unlock_index(dimension)
+	if k < 0:
+		return
+	pending_dimension_unlocks.remove_at(k)
+	_save_progress()
+
+
+## Level-complete "Next" goes to the dimension map instead of the next level
+## when this win opened a dimension whose ceremony hasn't played yet.
+func next_routes_to_unlock_ceremony(level: LevelConfig) -> bool:
+	if not unlock_ceremony_applies(level):
+		return false
+	var entry := peek_dimension_unlock()
+	if entry.is_empty():
+		return false
+	var context: Dictionary = LevelCatalog.find_level_context(level.level_id)
+	return not context.is_empty() and int(context.section_index) == int(entry.get("from", -1))
 
 
 func get_level_stars(level_id: String) -> int:
@@ -506,6 +604,7 @@ func reset_progress() -> void:
 	daily_streak_best = 0
 	daily_streak_last_date = ""
 	current_dimension_index = _start_dimension_index()
+	pending_dimension_unlocks.clear()
 	selected_level = null
 	clear_level_playlist()
 	_save_progress()
@@ -745,6 +844,7 @@ func _load_progress() -> void:
 	current_dimension_index = _start_dimension_index()
 	seen_tutorials.clear()
 	heart_tip_seen = false
+	pending_dimension_unlocks.clear()
 	if FileAccess.file_exists(PROGRESS_PATH):
 		var file := FileAccess.open(PROGRESS_PATH, FileAccess.READ)
 		if file != null:
@@ -803,6 +903,21 @@ func _apply_progress_dict(data: Dictionary) -> void:
 			if bool(tutorials_raw[key]):
 				seen_tutorials[str(key)] = true
 	heart_tip_seen = bool(data.get("heart_tip_seen", false))
+	pending_dimension_unlocks.clear()
+	var pending_raw: Variant = data.get("pending_dimension_unlocks", [])
+	if typeof(pending_raw) == TYPE_ARRAY:
+		for item in pending_raw as Array:
+			if typeof(item) != TYPE_DICTIONARY:
+				continue
+			var d := item as Dictionary
+			var dim := int(d.get("dimension", -1))
+			if dim < 0 or _pending_unlock_index(dim) >= 0:
+				continue
+			pending_dimension_unlocks.append({
+				"dimension": dim,
+				"from": int(d.get("from", -1)),
+				"level": str(d.get("level", "")),
+			})
 
 
 func _save_progress() -> void:
@@ -814,6 +929,7 @@ func _save_progress() -> void:
 		"current_dimension_index": current_dimension_index,
 		"seen_tutorials": seen_tutorials.duplicate(),
 		"heart_tip_seen": heart_tip_seen,
+		"pending_dimension_unlocks": pending_dimension_unlocks.duplicate(true),
 		"daily_completed": daily_completed.duplicate(true),
 		"daily_streak_current": daily_streak_current,
 		"daily_streak_best": daily_streak_best,
