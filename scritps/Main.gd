@@ -435,23 +435,23 @@ func _input(event: InputEvent) -> void:
 	if _is_tutorial_open():
 		if event.is_action_pressed("ui_cancel"):
 			_tutorial.dismiss()
-			get_viewport().set_input_as_handled()
+			_mark_input_handled()
 		return
 	if goals_info_modal != null and goals_info_modal.visible:
 		if event.is_action_pressed("ui_cancel"):
 			goals_info_modal.hide_modal()
-			get_viewport().set_input_as_handled()
+			_mark_input_handled()
 		return
 	if kleared_overlay != null and kleared_overlay.is_blocking():
 		if event.is_action_pressed("ui_cancel"):
 			kleared_overlay.handle_back()
-			get_viewport().set_input_as_handled()
+			_mark_input_handled()
 		return
 	if _is_modal_open():
 		return
 	if event.is_action_pressed("ui_cancel"):
 		handle_back()
-		get_viewport().set_input_as_handled()
+		_mark_input_handled()
 		return
 
 	# Never pan the map while a tile swipe is in progress.
@@ -470,6 +470,14 @@ func _input(event: InputEvent) -> void:
 		return
 
 	board.handle_input_event(event)
+
+
+func _mark_input_handled() -> void:
+	## Back can change scene while this event is being handled, which removes
+	## this node from the tree, so the viewport may already be gone.
+	var viewport := get_viewport()
+	if viewport:
+		viewport.set_input_as_handled()
 
 
 func _handle_camera_input(event: InputEvent) -> bool:
@@ -743,7 +751,7 @@ func _go_to_level_select() -> void:
 
 
 func _change_to_return_scene() -> void:
-	get_tree().change_scene_to_file(GameSession.get_return_scene())
+	GameSession.change_scene(GameSession.get_return_scene())
 
 
 ## Ad gate context for Ads.try_show_interstitial (tutorial / daily never show ads).
@@ -777,7 +785,7 @@ func _sync_remove_ads_button(_removed: bool = false) -> void:
 
 func _go_to_level_creator() -> void:
 	GameSession.end_playtest()
-	get_tree().change_scene_to_file(LEVEL_CREATOR_SCENE)
+	GameSession.change_scene(LEVEL_CREATOR_SCENE)
 
 
 func _go_back() -> void:
@@ -795,7 +803,7 @@ func _leave_audit_play() -> bool:
 		return false
 	var path := GameSession.get_return_scene()
 	GameSession.end_audit_play()
-	get_tree().change_scene_to_file(path)
+	GameSession.change_scene(path)
 	return true
 
 

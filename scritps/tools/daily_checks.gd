@@ -261,6 +261,8 @@ func _run() -> void:
 	# --- daily tap must not touch the viewport after the scene changed (Android crash fix) ---
 	await _check_daily_tap_scene_change(gs)
 	_check_scene_change_input_sources()
+	await _check_main_back_scene_change(gs)
+	_check_main_input_sources()
 
 	# restore progress + settings
 	if backup.is_empty():
@@ -375,3 +377,59 @@ func _check_scene_change_input_sources() -> void:
 			offenders.append(file)
 	_check(scanned > 0, "scanned ui _unhandled_input handlers (%d)" % scanned)
 	_check(offenders.is_empty(), "no ui _unhandled_input calls unguarded get_viewport().set_input_as_handled() in a script that changes scene%s" % ("" if offenders.is_empty() else ": " + ", ".join(offenders)))
+
+
+func _back_action(pressed: bool) -> void:
+	var e := InputEventAction.new()
+	e.action = "ui_cancel"
+	e.pressed = pressed
+	root.push_input(e, true)
+
+
+## Runtime: Android Back (ui_cancel) in the daily game returns to the daily
+## screen; Main must not touch its viewport after that scene change.
+func _check_main_back_scene_change(gs: Node) -> void:
+	var loose: Node = load("res://scenes/main.tscn").instantiate()
+	_check(not loose.is_inside_tree() and loose.get_viewport() == null, "game scene outside the tree has no viewport")
+	_check(loose.has_method("_mark_input_handled"), "game scene has _mark_input_handled")
+	if loose.has_method("_mark_input_handled"):
+		loose._mark_input_handled()
+	_check(not loose.is_inside_tree(), "Main._mark_input_handled outside the tree returns safely")
+	loose.free()
+
+	var key: String = DC.today_key()
+	var level: Resource = DC.get_daily_level(key)
+	_check(level != null, "today's daily exists for the Back check")
+	if level == null:
+		return
+	gs.begin_daily_play(level, DC.SLOT_DAILY, key)
+	change_scene_to_file("res://scenes/main.tscn")
+	await _frames(120)
+	var game: Node = current_scene
+	_check(game != null and game.scene_file_path == "res://scenes/main.tscn", "daily game opens for the Back check")
+	if game == null or game.scene_file_path != "res://scenes/main.tscn":
+		return
+	var waited := 0
+	while bool(game.get("_intro_playing")) and waited < 300:
+		await process_frame
+		waited += 1
+	_back_action(true)
+	await _frames(2)
+	_back_action(false)
+	await _frames(10)
+	_check(current_scene != null and current_scene.scene_file_path == "res://scenes/ui/daily_puzzles.tscn", "Back in the daily game returns to the daily screen")
+
+
+## Static: Main.gd input handling must guard the viewport and its Back paths
+## must change scene through the GameSession autoload.
+func _check_main_input_sources() -> void:
+	var src := FileAccess.get_file_as_string("res://scritps/Main.gd")
+	var body := _func_body(src, "_input")
+	_check(not body.is_empty(), "Main.gd has _input")
+	_check(not body.contains("get_viewport().set_input_as_handled()"), "Main._input has no unguarded get_viewport().set_input_as_handled()")
+	_check(not src.contains("get_viewport().set_input_as_handled()"), "Main.gd has no unguarded get_viewport().set_input_as_handled()")
+	var guard := _func_body(src, "_mark_input_handled")
+	_check(guard.contains("if viewport:") and guard.contains("viewport.set_input_as_handled()"), "Main._mark_input_handled guards a null viewport")
+	for fn in ["_change_to_return_scene", "_go_to_level_creator", "_leave_audit_play"]:
+		var fb := _func_body(src, fn)
+		_check(not fb.is_empty() and fb.contains("GameSession.change_scene(") and not fb.contains("get_tree().change_scene_to_file"), "Main.%s changes scene via GameSession.change_scene" % fn)
