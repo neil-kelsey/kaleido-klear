@@ -467,12 +467,12 @@ func _unhandled_input(event: InputEvent) -> void:
 			_pointer_down(_screen_to_world(mb.position), mb.position)
 		else:
 			_pointer_up()
-		get_viewport().set_input_as_handled()
+		_mark_input_handled()
 	elif event is InputEventMouseMotion:
 		if _press_on_diamond:
 			var motion := event as InputEventMouseMotion
 			_pointer_drag(motion.position)
-			get_viewport().set_input_as_handled()
+			_mark_input_handled()
 	elif event is InputEventScreenTouch:
 		var touch := event as InputEventScreenTouch
 		_set_hover_index(-1)
@@ -480,11 +480,18 @@ func _unhandled_input(event: InputEvent) -> void:
 			_pointer_down(_screen_to_world(touch.position), touch.position)
 		else:
 			_pointer_up()
-		get_viewport().set_input_as_handled()
+		_mark_input_handled()
 	elif event is InputEventScreenDrag:
 		if _press_on_diamond:
 			_pointer_drag((event as InputEventScreenDrag).position)
-			get_viewport().set_input_as_handled()
+			_mark_input_handled()
+
+
+func _mark_input_handled() -> void:
+	## The node may already have left the tree if handling this event changed scene.
+	var viewport := get_viewport()
+	if viewport:
+		viewport.set_input_as_handled()
 
 
 func _on_level_clicked(index: int) -> void:
@@ -501,7 +508,7 @@ func _launch_level(level: LevelConfig) -> void:
 		return
 	_navigating = true
 	GameSession.begin_daily_play(level, _slots[index], _day_key)
-	get_tree().change_scene_to_file(GAME_SCENE)
+	GameSession.change_scene(GAME_SCENE)
 
 
 func _ensure_hold_timer() -> void:
@@ -565,7 +572,7 @@ func _on_back_pressed() -> void:
 	if details_modal != null and details_modal.visible:
 		details_modal.hide_modal()
 		return
-	get_tree().change_scene_to_file(MAIN_MENU_SCENE)
+	GameSession.change_scene(MAIN_MENU_SCENE)
 
 
 func handle_back() -> void:

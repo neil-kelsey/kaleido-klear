@@ -26,7 +26,19 @@ func _make(id: String, tier: int, date: String = "") -> Resource:
 	return l
 
 
+var _started := false
+var _finished := false
+
+
 func _process(_delta: float) -> bool:
+	if _started:
+		return _finished
+	_started = true
+	_run()
+	return false
+
+
+func _run() -> void:
 	var gs: Node = root.get_node("GameSession")
 	var lc: Node = root.get_node("LevelCatalog")
 	## Loaded at runtime: -s scripts compile before autoload names exist.
@@ -245,6 +257,11 @@ func _process(_delta: float) -> bool:
 		_check(catalog.contains("msgid \"UI_REMINDER_TITLE\""), "%s has the reminder title" % locale_path)
 		_check(catalog.contains("msgid \"UI_REMINDER_TIME_LABEL\""), "%s has the reminder time" % locale_path)
 
+
+	# --- daily tap must not touch the viewport after the scene changed (Android crash fix) ---
+	await _check_daily_tap_scene_change(gs)
+	_check_scene_change_input_sources()
+
 	# restore progress + settings
 	if backup.is_empty():
 		DirAccess.remove_absolute(ProjectSettings.globalize_path(gs.PROGRESS_PATH))
@@ -260,4 +277,101 @@ func _process(_delta: float) -> bool:
 		sf.close()
 	print("daily_checks: %d passed, %d failed" % [_passes, _fails])
 	quit(1 if _fails > 0 else 0)
-	return true
+	_finished = true
+
+
+func _frames(n: int) -> void:
+	for i in n:
+		await process_frame
+
+
+func _touch(pos: Vector2, pressed: bool) -> void:
+	var t := InputEventScreenTouch.new()
+	t.pressed = pressed
+	t.position = pos
+	t.index = 0
+	root.push_input(t, true)
+
+
+## Runtime: tap today's daily diamond (touch down + up, as on Android) and go back.
+func _check_daily_tap_scene_change(gs: Node) -> void:
+	# _mark_input_handled must be safe when the node is outside the tree.
+	var loose: Node = load("res://scenes/ui/daily_puzzles.tscn").instantiate()
+	_check(not loose.is_inside_tree() and loose.get_viewport() == null, "daily screen outside the tree has no viewport")
+	_check(loose.has_method("_mark_input_handled"), "daily screen has _mark_input_handled")
+	if loose.has_method("_mark_input_handled"):
+		loose._mark_input_handled()
+	_check(not loose.is_inside_tree(), "_mark_input_handled outside the tree returns safely")
+	loose.free()
+
+	gs.set_return_scene("res://scenes/ui/dimension_map.tscn")
+	change_scene_to_file("res://scenes/ui/daily_puzzles.tscn")
+	await _frames(90)
+	var daily: Node = current_scene
+	_check(daily != null and daily.scene_file_path == "res://scenes/ui/daily_puzzles.tscn", "daily screen opens")
+	if daily == null or daily.scene_file_path != "res://scenes/ui/daily_puzzles.tscn":
+		return
+	var positions: Array = daily.get("_level_positions")
+	var levels: Array = daily.get("_levels")
+	_check(positions.size() > 0 and levels.size() > 0, "daily screen shows today's puzzle")
+	if positions.is_empty() or levels.is_empty():
+		return
+	var level: Resource = levels[0]
+	var world: Vector2 = positions[0] + Vector2(daily.DIAMOND_X, 0.0)
+	var screen: Vector2 = daily.get_viewport().get_canvas_transform() * world
+	_touch(screen, true)
+	await _frames(2)
+	_touch(screen, false)
+	await _frames(10)
+	var game: Node = current_scene
+	_check(game != null and game.scene_file_path == "res://scenes/main.tscn", "tapping the daily diamond opens the game")
+	_check(gs.is_daily_play(level), "tap starts daily play for today's puzzle")
+	_check(gs.active_daily_level_id == level.level_id, "daily play records today's level id")
+	_check(gs.get_return_scene() == "res://scenes/ui/daily_puzzles.tscn", "daily play returns to the daily screen")
+	if game != null and game.has_method("handle_back"):
+		game.handle_back()
+	await _frames(10)
+	_check(current_scene != null and current_scene.scene_file_path == "res://scenes/ui/daily_puzzles.tscn", "back from the daily game returns to the daily screen")
+	if current_scene != null and current_scene.has_method("handle_back"):
+		current_scene.handle_back()
+	await _frames(10)
+	_check(current_scene != null and current_scene.scene_file_path == "res://scenes/ui/main_menu.tscn", "back from the daily screen returns to the main menu")
+
+
+func _func_body(src: String, func_name: String) -> String:
+	var start := src.find("func %s(" % func_name)
+	if start < 0:
+		return ""
+	var next := src.find("\nfunc ", start + 1)
+	return src.substr(start, (next - start) if next >= 0 else -1)
+
+
+## Static: scene changes made while handling input must not be followed by an
+## unguarded get_viewport().set_input_as_handled() (the node may have left the tree).
+func _check_scene_change_input_sources() -> void:
+	var daily_src := FileAccess.get_file_as_string("res://scritps/ui/DailyPuzzles.gd")
+	_check(not daily_src.contains("get_tree().change_scene_to_file"), "DailyPuzzles.gd changes scene via GameSession, not get_tree()")
+	_check(daily_src.contains("GameSession.change_scene(GAME_SCENE)") and daily_src.contains("GameSession.change_scene(MAIN_MENU_SCENE)"), "DailyPuzzles.gd launches and goes back via GameSession.change_scene")
+	_check(not daily_src.contains("get_viewport().set_input_as_handled()"), "DailyPuzzles.gd has no unguarded get_viewport().set_input_as_handled()")
+	var guard := _func_body(daily_src, "_mark_input_handled")
+	_check(guard.contains("if viewport:") and guard.contains("viewport.set_input_as_handled()"), "DailyPuzzles._mark_input_handled guards a null viewport")
+
+	var dir := DirAccess.open("res://scritps/ui")
+	var offenders: PackedStringArray = []
+	var scanned := 0
+	for file in dir.get_files():
+		if not file.ends_with(".gd"):
+			continue
+		var src := FileAccess.get_file_as_string("res://scritps/ui/" + file)
+		var body := _func_body(src, "_unhandled_input")
+		if body.is_empty():
+			continue
+		scanned += 1
+		if not body.contains("get_viewport().set_input_as_handled()"):
+			continue
+		## Does handling input in this script change scene (directly or via its handlers)?
+		var changes_scene := src.contains("change_scene")
+		if changes_scene:
+			offenders.append(file)
+	_check(scanned > 0, "scanned ui _unhandled_input handlers (%d)" % scanned)
+	_check(offenders.is_empty(), "no ui _unhandled_input calls unguarded get_viewport().set_input_as_handled() in a script that changes scene%s" % ("" if offenders.is_empty() else ": " + ", ".join(offenders)))
